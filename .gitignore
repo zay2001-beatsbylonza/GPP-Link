@@ -1,0 +1,4 @@
+plugin/build/
+desktop-plugin/bin/
+desktop-plugin/build/
+Resources.hpp
