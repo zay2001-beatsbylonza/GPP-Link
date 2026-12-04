@@ -39,7 +39,7 @@ int main(int argc, char** argv)
     float* out[2] = { bufL, bufR };
     e.setSampleRate(44100);
 
-    EngineView v = waitFor(e, [](const EngineView& v) { return v.connected && !v.names[kListMac].empty(); }, 15);
+    EngineView v = waitFor(e, [](const EngineView& v) { return v.connected && !v.names[kListMac].empty() && !v.names[kListStems].empty() && !v.names[kListMpc].empty(); }, 15);
     check(v.connected, "finds the hub on this computer", v.status);
     const int beat = find(v.names[kListMac], "Night Drive.wav");
     check(beat >= 0, "lists the computer's beats (Computer Files)");
