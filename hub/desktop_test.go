@@ -46,6 +46,12 @@ func TestDesktopPluginUploads(t *testing.T) {
 	if len(got) != 0 {
 		t.Fatalf("desktop plugin listed as a device: %s", rec.Body.String())
 	}
+	// but the hub page shows it as connected
+	rec = httptest.NewRecorder()
+	h.hello(rec, httptest.NewRequest("GET", "/api/hello", nil))
+	if !strings.Contains(rec.Body.String(), `"desktop":true`) {
+		t.Fatalf("desktop plugin not shown as connected: %s", rec.Body.String())
+	}
 	// an MPC still is
 	put("x.wav", "", false)
 	rec = httptest.NewRecorder()

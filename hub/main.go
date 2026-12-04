@@ -66,6 +66,7 @@ type hub struct {
 	devices map[string]time.Time // MPC name -> last seen
 	queue   map[string][]string  // MPC name -> paths waiting for it
 	cue     map[string]string    // MPC name -> beat picked on the phone for its Mac Beat picker
+	desktop time.Time            // last time the GPP Link desktop plugin (in a DAW) checked in
 
 	gpp    *gppManager    // Get Producers Paid drafts uploader (nil if its server address is bad)
 	sample *sampleManager // MPC SAMPLE GPP: the MPC Sample's card, plugged in over USB-C
@@ -207,7 +208,10 @@ func (h *hub) index(w http.ResponseWriter, r *http.Request) {
 
 func (h *hub) hello(w http.ResponseWriter, r *http.Request) {
 	h.touch(r)
-	writeJSON(w, map[string]any{"app": "mpc-link", "version": version, "build": build, "name": h.name, "folder": filepath.Base(h.root)})
+	h.mu.Lock()
+	desktop := !h.desktop.IsZero() && time.Since(h.desktop) <= deviceOnlineFor
+	h.mu.Unlock()
+	writeJSON(w, map[string]any{"app": "mpc-link", "version": version, "build": build, "name": h.name, "folder": filepath.Base(h.root), "desktop": desktop})
 }
 
 // list returns every allowed file under the Beats folder (or under ?dir=).
@@ -536,6 +540,9 @@ func (h *hub) touch(r *http.Request) (string, bool) {
 	// the GPP Link desktop plugin (in a DAW on a computer) is not an MPC: it can
 	// send files, but it isn't listed as somewhere to send beats to
 	if r.Header.Get("X-GPP-Desktop") == "1" {
+		h.mu.Lock()
+		h.desktop = time.Now()
+		h.mu.Unlock()
 		return dev, true
 	}
 	h.mu.Lock()
