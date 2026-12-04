@@ -337,7 +337,7 @@ jobs:
         shell: bash
         run: |
           unzip -q GPP-Link-Windows.zip -d hubzip
-          HUB=$(find hubzip -iname "gpp-link*.exe" -o -iname "gpplink*.exe" | head -1)
+          HUB="hubzip/GPP Link/gpp-link-hub.exe"   # the Intel/AMD one (the runner is x64)
           echo "hub: $HUB"
           sh tests/desktop_test.sh "$HUB" ./desktop_link_test.exe
 
