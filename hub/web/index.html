@@ -84,7 +84,6 @@
 <header>
   <h1>GPP <span>Link</span></h1>
   <div class="sub" id="hubline">Connecting…</div>
-  <div class="sub" id="dawline"></div>
 </header>
 <main>
   <h2>Send to</h2>
@@ -114,7 +113,6 @@ function ago(t) { const s = Date.now()/1000 - t; return s < 60 ? 'now' : s < 360
 async function loadHello() {
   const h = await (await fetch('/api/hello')).json();
   $('hubline').textContent = 'Sharing "' + h.folder + '" from ' + h.name + ' · v' + h.version + ' build ' + (h.build || 'dev');
-  $('dawline').innerHTML = h.desktop ? '<span style="color:#2fd36b">●</span> GPP Link desktop plugin: connected' : '';
 }
 async function loadDevices() {
   devices = await (await fetch('/api/devices')).json();
@@ -338,7 +336,6 @@ function renderSample() {
 
 loadHello(); loadDevices(); loadFiles(); loadGPP(); loadSample();
 setInterval(loadGPP, 4000);
-setInterval(loadHello, 4000);
 setInterval(loadDevices, 3000);
 setInterval(loadFiles, 15000);
 setInterval(loadSample, 3000);

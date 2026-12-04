@@ -1,40 +1,24 @@
-// GPP Link Desktop: the sound side. By BeatsbyLonza. MIT licence.
-// Audio passes straight through untouched; the plugin only remembers which file you picked.
-// While it's on a track it checks in with the hub every few seconds, so the hub page
-// shows "GPP Link desktop plugin: connected" (even with the plugin window closed).
-// sockets first: on Windows winsock2.h has to come before anything that pulls in windows.h
-#include "HubClient.hpp"
+// GPP Link for MPC 3 (controller mode) and other DAWs: the sound side. By BeatsbyLonza. MIT licence.
+// Audio passes straight through, plus the cassette preview while it plays. All the work
+// (see GPPLinkEngine.hpp) runs on the engine's own thread, started when the DAW turns
+// the plugin on.
+#include "GPPLinkEngine.hpp"   // first: on Windows winsock2.h must come before windows.h
 #include "DistrhoPlugin.hpp"
-
-#include <atomic>
-#include <chrono>
-#include <memory>
-#include <thread>
 
 START_NAMESPACE_DISTRHO
 
 class GPPLinkPlugin : public Plugin
 {
 public:
-    GPPLinkPlugin() : Plugin(0, 0, 1)
-    {
-        // detached, with its own stop flag: closing the DAW never waits on the network
-        std::shared_ptr<std::atomic<bool>> quit = quit_;
-        std::thread([quit] {
-            while (!*quit)
-            {
-                gpplink::hubRequest("GET", "/api/hello", "", nullptr, nullptr, 2);
-                for (int i = 0; i < 50 && !*quit; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            }
-        }).detach();
-    }
-    ~GPPLinkPlugin() override { *quit_ = true; }
+    GPPLinkPlugin() : Plugin(0, 0, 1) {}
+
+    gpplink::Engine engine;
 
 protected:
     const char* getLabel() const override { return "GPPLink"; }
     const char* getDescription() const override
     {
-        return "Send a bounced beat to Get Producers Paid, your Beats folder or an MPC, through the GPP Link hub.";
+        return "Move beats between MPC 3, the Beats folder on your computer and Get Producers Paid.";
     }
     const char* getMaker() const override { return "BeatsbyLonza"; }
     const char* getHomePage() const override { return DISTRHO_PLUGIN_URI; }
@@ -49,21 +33,30 @@ protected:
         state.defaultValue = "";
         state.hints = kStateIsHostReadable;
     }
-    void setState(const char*, const char*) override {}   // only the screen uses it
+    void setState(const char* key, const char* value) override
+    {
+        if (std::strcmp(key, "file") == 0) engine.setPinned(value ? value : "");
+    }
+
+    void activate() override
+    {
+        engine.setSampleRate(getSampleRate());
+        engine.start();
+    }
+    void sampleRateChanged(double sr) override { engine.setSampleRate(sr); }
 
     void run(const float** inputs, float** outputs, uint32_t frames) override
     {
-        for (int c = 0; c < 2; ++c)
-            if (outputs[c] != inputs[c])
-                for (uint32_t i = 0; i < frames; ++i) outputs[c][i] = inputs[c][i];
+        engine.process(inputs, outputs, frames);
     }
 
 private:
-    std::shared_ptr<std::atomic<bool>> quit_ = std::make_shared<std::atomic<bool>>(false);
-
     DISTRHO_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GPPLinkPlugin)
 };
 
 Plugin* createPlugin() { return new GPPLinkPlugin(); }
+
+// for the screen (direct access)
+gpplink::Engine* gppEngine(void* plugin) { return plugin ? &static_cast<GPPLinkPlugin*>(plugin)->engine : nullptr; }
 
 END_NAMESPACE_DISTRHO

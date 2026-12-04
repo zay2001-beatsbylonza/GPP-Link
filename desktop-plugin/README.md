@@ -1,25 +1,30 @@
-# GPP Link for your DAW (desktop plugin)
+# GPP Link for MPC 3 in controller mode (and other DAWs)
 
-GPP Link as a plugin for **MPC 3 on your computer**, Logic, Ableton, Studio One, FL Studio,
-Cubase and other DAWs. VST3 and AU on Mac (Apple Silicon and Intel), VST3 on Windows.
-Free on GitHub, part of GPP Link. By BeatsbyLonza.
+The GPP Link MPC plugin, on your computer: the same cassette, pickers and buttons, the
+LINK and RECEIVED tabs, working the same as standalone mode. Use it when your MPC is in
+**controller mode** with MPC 3 on your computer (it also works in Logic, Ableton, Studio
+One, FL Studio and other DAWs). VST3 and AU on Mac (Apple Silicon and Intel), VST3 on
+Windows. Free on GitHub, part of GPP Link. By BeatsbyLonza.
 
 ## How it works
 
-1. Bounce your beat like normal (in MPC 3: export the song or sequence to a WAV).
-2. Put **GPP Link** (by BeatsbyLonza) on any track.
-3. Tap **PICK FILE** and choose the beat you just bounced.
-4. Tap one:
-   - **SEND TO GPP**: goes to Get Producers Paid, up to your store as a draft.
-   - **SEND TO FOLDER**: lands in your Beats folder, in **From DAW**.
-   - **SEND TO MPC**: goes to an MPC that has GPP Link open (pick it with the arrows).
-     It lands in **From Computer** on the MPC.
+Put **GPP Link** (by BeatsbyLonza) on any track in MPC 3. The hub lists it as
+**MPC Controller**, right next to your MPCs in standalone mode, so you can send beats to it
+from the hub page and your phone.
 
-The plugin talks to the **GPP Link hub** on the same computer, so keep the hub running
-(1.3 or newer). The top of the plugin shows whether the hub is running and whether
-Get Producers Paid is connected. The sound passes through untouched.
+- **SEND TO MPC**: the Computer Files pick lands in `Documents/GPP Link/From Computer`.
+  Load it from there in MPC 3's browser.
+- **SEND TO FOLDER / SEND TO GET PRODUCERS PAID**: the From MPC pick goes to your Beats
+  folder or to Get Producers Paid. Export to `Documents/GPP Link/To Computer` in MPC 3,
+  or tap **PICK FILE** to choose a bounce from anywhere.
+- **SEND STEMS TO GET PRODUCERS PAID**: the Computer Stems pick.
+- **RECEIVED** tab: everything this computer received, newest first, with the cassette.
+- **CASSETTE PLAY**: hear the picked beat through the track.
 
-The picked file is saved with your session.
+Click the arrows, or use the mouse wheel over a picker, to turn it like a Q-Link.
+
+The plugin talks to the **GPP Link hub** on the same computer, so keep the hub running.
+(If the hub runs on another computer, put its address in `Documents/GPP Link/GPP Link hub.txt`.)
 
 ## Install
 
@@ -28,12 +33,11 @@ The picked file is saved with your session.
 - **Windows:** open the zip, then double-click **Install GPP Link Desktop (Windows).bat**
   (it asks for permission to copy into `C:\Program Files\Common Files\VST3`).
 
-Then restart your DAW or rescan plugins. In MPC 3, open the plugin browser and rescan if
-it doesn't show up.
+Then restart MPC 3 (or your DAW) or rescan plugins.
 
 ## Build it yourself
 
-Needs [DPF](https://github.com/DISTRHO/DPF) in `../dpf`:
+Needs [DPF](https://github.com/DISTRHO/DPF) in `../dpf` and Python 3:
 
 ```
 git clone --recursive https://github.com/DISTRHO/DPF ../dpf
@@ -41,4 +45,4 @@ make                          # this computer
 make macos-universal-10.15    # Mac, Apple Silicon and Intel in one
 ```
 
-MIT licence. DPF is ISC licensed.
+MIT licence. DPF is ISC licensed. DejaVu fonts: see fonts/DejaVu-LICENSE.txt.

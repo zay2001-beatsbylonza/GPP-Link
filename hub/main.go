@@ -38,7 +38,6 @@ const (
 	maxUpload     = 4 << 30 // 4 GB
 	inboxDirName  = "From MPC"
 	gppDirName    = "Get Producers Paid" // beats waiting to go to the Get Producers Paid app as drafts
-	dawDirName    = "From DAW"           // beats sent from the GPP Link desktop plugin (MPC 3, Logic, ...)
 )
 
 // build tells test builds apart; GitHub sets it to the commit (-ldflags "-X main.build=...").
@@ -66,7 +65,6 @@ type hub struct {
 	devices map[string]time.Time // MPC name -> last seen
 	queue   map[string][]string  // MPC name -> paths waiting for it
 	cue     map[string]string    // MPC name -> beat picked on the phone for its Mac Beat picker
-	desktop time.Time            // last time the GPP Link desktop plugin (in a DAW) checked in
 
 	gpp    *gppManager    // Get Producers Paid drafts uploader (nil if its server address is bad)
 	sample *sampleManager // MPC SAMPLE GPP: the MPC Sample's card, plugged in over USB-C
@@ -208,10 +206,7 @@ func (h *hub) index(w http.ResponseWriter, r *http.Request) {
 
 func (h *hub) hello(w http.ResponseWriter, r *http.Request) {
 	h.touch(r)
-	h.mu.Lock()
-	desktop := !h.desktop.IsZero() && time.Since(h.desktop) <= deviceOnlineFor
-	h.mu.Unlock()
-	writeJSON(w, map[string]any{"app": "mpc-link", "version": version, "build": build, "name": h.name, "folder": filepath.Base(h.root), "desktop": desktop})
+	writeJSON(w, map[string]any{"app": "mpc-link", "version": version, "build": build, "name": h.name, "folder": filepath.Base(h.root)})
 }
 
 // list returns every allowed file under the Beats folder (or under ?dir=).
@@ -289,8 +284,7 @@ func (h *hub) download(w http.ResponseWriter, r *http.Request) {
 
 // upload stores a file from an MPC in <Beats>/From MPC/<device>/<path>,
 // or, with ?dest=gpp, in <Beats>/Get Producers Paid/<path> (drafts for the app),
-// or, with ?dest=gpp-stems, in <Beats>/Get Producers Paid/Stems/<path>,
-// or, with ?dest=daw (the desktop plugin), in <Beats>/From DAW/<path>.
+// or, with ?dest=gpp-stems, in <Beats>/Get Producers Paid/Stems/<path>.
 // ?path= may contain folders (for an MPC project's [ProjectData] folder).
 // An existing file is never overwritten: "kick.wav" becomes "kick (2).wav".
 func (h *hub) upload(w http.ResponseWriter, r *http.Request) {
@@ -316,8 +310,6 @@ func (h *hub) upload(w http.ResponseWriter, r *http.Request) {
 		base = gppDirName
 	case "gpp-stems":
 		base = path.Join(gppDirName, "Stems")
-	case "daw":
-		base = dawDirName
 	case "":
 	default:
 		httpErr(w, 400, errors.New("unknown destination"))
@@ -362,7 +354,7 @@ func (h *hub) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, _ := filepath.Rel(h.root, final)
 	log.Printf("received %s from %s (%d bytes)", saved, dev, n)
-	if strings.HasPrefix(base, gppDirName) && h.gpp != nil {
+	if base != path.Join(inboxDirName, dev) && h.gpp != nil {
 		h.gpp.Kick() // a beat for Get Producers Paid: send it now
 	}
 	writeJSON(w, map[string]any{"saved": filepath.ToSlash(saved), "size": n})
@@ -536,14 +528,6 @@ func (h *hub) touch(r *http.Request) (string, bool) {
 	dev := strings.TrimSpace(r.Header.Get("X-MPC-Device"))
 	if dev == "" || !deviceNameRe.MatchString(dev) || strings.Trim(dev, ". ") == "" {
 		return "", false
-	}
-	// the GPP Link desktop plugin (in a DAW on a computer) is not an MPC: it can
-	// send files, but it isn't listed as somewhere to send beats to
-	if r.Header.Get("X-GPP-Desktop") == "1" {
-		h.mu.Lock()
-		h.desktop = time.Now()
-		h.mu.Unlock()
-		return dev, true
 	}
 	h.mu.Lock()
 	h.devices[dev] = time.Now()
