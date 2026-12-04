@@ -612,6 +612,36 @@ int mpclink_preview_file(mpclink_ctx *ctx, const char *local_file, unsigned char
     return read_preview(&c, ctx, status, clen, out, out_len, max_bytes);
 }
 
+int mpclink_hub_folder(mpclink_ctx *ctx, char *buf, size_t buf_len) {
+    char *body = NULL;
+    if (buf_len) buf[0] = 0;
+    int r = http_get_small(ctx, "/api/hello", &body);
+    if (r) return r;
+    const char *p = strstr(body, "\"root\":\"");
+    size_t o = 0;
+    if (p) {
+        /* a JSON string: undo \\ \" \/ and \u00XX (the hub writes < > & that way) */
+        for (p += 8; *p && *p != '"' && o + 1 < buf_len; p++) {
+            char c = *p;
+            if (c == '\\' && p[1]) {
+                p++;
+                if (*p == 'u' && p[1] && p[2] && p[3] && p[4]) {
+                    char hex[5] = { p[1], p[2], p[3], p[4], 0 };
+                    long v = strtol(hex, NULL, 16);
+                    p += 4;
+                    if (v > 0 && v < 0x80) buf[o++] = (char)v;
+                    continue;
+                }
+                c = *p;
+            }
+            buf[o++] = c;
+        }
+        if (buf_len) buf[o < buf_len ? o : buf_len - 1] = 0;
+    }
+    free(body);
+    return MPCLINK_OK;
+}
+
 int mpclink_take_cue(mpclink_ctx *ctx, char *buf, size_t buf_len) {
     if (buf_len) buf[0] = 0;
     char *body = NULL;

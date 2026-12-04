@@ -6,9 +6,12 @@
 // transfer core (plugin-core/mpclink.c). The hub sees it as one more MPC, named
 // "MPC Controller", so the hub and phone pages can send beats to it.
 //
-// The MPC's drive is a folder on this computer:
-//   Documents/GPP Link/From Computer   what it receives (load them in MPC 3's browser)
-//   Documents/GPP Link/To Computer     export here in MPC 3 to send to the computer or GPP
+// The MPC's drive is a folder in the Beats folder, next to From MPC and the others
+// (the hub on this computer says where the Beats folder is):
+//   Beats/MPC Controller/From Computer   what it receives (load them in MPC 3's browser)
+//   Beats/MPC Controller/To Computer     export here in MPC 3 to send to the computer or GPP
+// Its sends land where every MPC's do: Beats/From MPC/MPC Controller. If the hub runs on
+// another computer, Documents/GPP Link stands in for it.
 // PICK FILE adds any other file (a bounce somewhere else) to the top of the From MPC list.
 //
 // Threads: the worker does all network and disk work; the audio thread only reads
@@ -239,9 +242,8 @@ public:
     Engine()
     {
         const std::string base = homeFolder() + "/Documents/GPP Link";
-        inboxDir_ = base + "/From Computer";
-        outboxDir_ = base + "/To Computer";
         hubFile_ = base + "/GPP Link hub.txt";
+        fallbackDir_ = base;
         status_ = "Starting...";
         for (std::atomic<bool>& r : req_) r.store(false);
     }
@@ -372,11 +374,8 @@ private:
 
     void run()
     {
-        makeDirs(inboxDir_);
-        makeDirs(outboxDir_);
         mpclink_init(&ctx_, kDeviceName);
         ctx_.timeout_ms = 4000;
-        rescanLocal();
 
         Clock::time_point lastTry{}, lastList{}, lastInbox{}, lastCue{}, lastLocal = Clock::now();
         while (!sleepFor(playing_ ? 60 : 150))   // the visualizer moves ~16 times a second while playing
@@ -408,7 +407,7 @@ private:
                 lastCue = now;
                 takeCue();
             }
-            if (connected_ && now - lastInbox > std::chrono::seconds(3))   // files sent from the hub or phone page
+            if (connected_ && !inboxDir_.empty() && now - lastInbox > std::chrono::seconds(3))   // files sent from the hub or phone page
             {
                 lastInbox = now;
                 const int n = mpclink_poll_inbox(&ctx_, inboxDir_.c_str());
@@ -455,11 +454,31 @@ private:
         {
             connected_ = true;
             setStatus(std::string("On ") + (ctx_.hub_name[0] ? ctx_.hub_name : ctx_.host));
+            if (inboxDir_.empty()) pickDrive();
         }
         else
         {
             setStatus(manual.empty() ? "No hub found. Start GPP Link?" : "Can't reach " + manual);
         }
+    }
+
+    // The "MPC drive": Beats/MPC Controller when the hub is on this computer, else Documents/GPP Link.
+    // Chosen once, the first time the hub answers.
+    void pickDrive()
+    {
+        char root[1100] = {0};
+        mpclink_hub_folder(&ctx_, root, sizeof root);
+        std::string drive = root[0] ? std::string(root) + "/MPC Controller" : fallbackDir_;
+        for (char& c : drive) if (c == '\\') c = '/';
+        {
+            std::lock_guard<std::mutex> lk(textMu_);
+            inboxDir_ = drive + "/From Computer";
+            outboxDir_ = drive + "/To Computer";
+            version_++;
+        }
+        makeDirs(inboxDir_);
+        makeDirs(outboxDir_);
+        rescanLocal();
     }
 
     void lost(int err)
@@ -797,8 +816,9 @@ private:
         }
         std::vector<std::string> files, recv;
         if (!pinned.empty() && isFile(pinned)) files.push_back(pinned);
-        for (const std::string& rel : localList(outboxDir_)) files.push_back(outboxDir_ + "/" + rel);
-        recv = localList(inboxDir_);
+        if (!outboxDir_.empty())
+            for (const std::string& rel : localList(outboxDir_)) files.push_back(outboxDir_ + "/" + rel);
+        if (!inboxDir_.empty()) recv = localList(inboxDir_);
         std::lock_guard<std::mutex> lk(textMu_);
         const bool pickPinned = pinPick_.exchange(false) && !files.empty() && files[0] == pinned;
         if (files == mpcFiles_ && recv == recvFiles_)
@@ -964,7 +984,7 @@ private:
 
     mpclink_ctx ctx_{};
     std::atomic<bool> connected_{false};
-    std::string inboxDir_, outboxDir_, hubFile_;
+    std::string inboxDir_, outboxDir_, hubFile_, fallbackDir_;   // the dirs: set once by pickDrive (worker)
 
     std::mutex textMu_;   // guards everything below (read by the screen)
     std::string status_, pinned_;

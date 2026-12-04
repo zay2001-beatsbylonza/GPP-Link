@@ -12,11 +12,14 @@ Put **GPP Link** (by BeatsbyLonza) on any track in MPC 3. The hub lists it as
 **MPC Controller**, right next to your MPCs in standalone mode, so you can send beats to it
 from the hub page and your phone.
 
-- **SEND TO MPC**: the Computer Files pick lands in `Documents/GPP Link/From Computer`.
+Everything stays in your Beats folder, next to From MPC and the others:
+
+- **SEND TO MPC**: the Computer Files pick lands in `Beats/MPC Controller/From Computer`.
   Load it from there in MPC 3's browser.
-- **SEND TO FOLDER / SEND TO GET PRODUCERS PAID**: the From MPC pick goes to your Beats
-  folder or to Get Producers Paid. Export to `Documents/GPP Link/To Computer` in MPC 3,
-  or tap **PICK FILE** to choose a bounce from anywhere.
+- **SEND TO FOLDER / SEND TO GET PRODUCERS PAID**: the From MPC pick goes to
+  `Beats/From MPC/MPC Controller` (like any MPC) or to Get Producers Paid. Export to
+  `Beats/MPC Controller/To Computer` in MPC 3, or tap **PICK FILE** to choose a bounce
+  from anywhere.
 - **SEND STEMS TO GET PRODUCERS PAID**: the Computer Stems pick.
 - **RECEIVED** tab: everything this computer received, newest first, with the cassette.
 - **CASSETTE PLAY**: hear the picked beat through the track.
@@ -24,7 +27,8 @@ from the hub page and your phone.
 Click the arrows, or use the mouse wheel over a picker, to turn it like a Q-Link.
 
 The plugin talks to the **GPP Link hub** on the same computer, so keep the hub running.
-(If the hub runs on another computer, put its address in `Documents/GPP Link/GPP Link hub.txt`.)
+(If the hub runs on another computer, put its address in `Documents/GPP Link/GPP Link hub.txt`;
+the plugin's folders are then in `Documents/GPP Link`.)
 
 ## Install
 

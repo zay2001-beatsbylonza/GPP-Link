@@ -194,6 +194,24 @@ private:
         openFileBrowser(opts);
     }
 
+    // ".../BEATS FOLDER/MPC Controller/From Computer" -> "BEATS FOLDER › MPC Controller › From Computer"
+    static std::string folderPath(const std::string& dir)
+    {
+        if (dir.empty()) return "(waiting for the hub)";
+        std::vector<std::string> parts;
+        size_t start = 0;
+        for (size_t i = 0; i <= dir.size(); ++i)
+            if (i == dir.size() || dir[i] == '/')
+            {
+                if (i > start) parts.push_back(dir.substr(start, i - start));
+                start = i + 1;
+            }
+        std::string out;
+        for (size_t i = parts.size() > 3 ? parts.size() - 3 : 0; i < parts.size(); ++i)
+            out += (out.empty() ? "" : " \u203a ") + parts[i];
+        return out;
+    }
+
     // ---- drawing ----
 
     void image(const NanoImage& img, float x, float y, float w, float h, int frame = 0, int frames = 1)

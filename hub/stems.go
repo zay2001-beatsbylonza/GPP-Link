@@ -30,8 +30,9 @@ type stemFolder struct {
 func (h *hub) stemFolders() []stemFolder {
 	byDir := map[string]*stemFolder{}
 	skip := map[string]bool{
-		filepath.Join(h.root, gppDirName):   true,
-		filepath.Join(h.root, inboxDirName): true,
+		filepath.Join(h.root, gppDirName):        true,
+		filepath.Join(h.root, inboxDirName):      true,
+		filepath.Join(h.root, controllerDirName): true,
 	}
 	filepath.WalkDir(h.root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {

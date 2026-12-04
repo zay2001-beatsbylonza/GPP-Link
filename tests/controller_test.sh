@@ -5,7 +5,7 @@ set -e
 HUB=$1; T=$2
 S=$(mktemp -d)
 B="$S/Beats"; H="$S/home"
-mkdir -p "$B/Night Drive Stems" "$S/state" "$H/Documents/GPP Link/To Computer"
+mkdir -p "$B/Night Drive Stems" "$S/state" "$B/MPC Controller/To Computer" "$H"
 # 3 seconds of a quiet tone, 16-bit stereo 44.1 kHz
 wav() { ${PYTHON:-python3} -c "
 import math,struct,sys,wave
@@ -13,7 +13,7 @@ w=wave.open(sys.argv[1],'wb'); w.setnchannels(2); w.setsampwidth(2); w.setframer
 w.writeframes(b''.join(struct.pack('<hh',v,v) for v in (int(3000*math.sin(i/10.0)) for i in range(132300))))" "$1"; }
 wav "$B/Night Drive.wav"; wav "$B/Phone Pick.wav"
 wav "$B/Night Drive Stems/kick.wav"; wav "$B/Night Drive Stems/snare.wav"
-wav "$H/Documents/GPP Link/To Computer/Export 1.wav"
+wav "$B/MPC Controller/To Computer/Export 1.wav"
 mkdir -p "$S/elsewhere"; wav "$S/elsewhere/Bounce.wav"
 GPP_LINK_STATE_DIR="$S/state" "$HUB" --dir "$B" --name "Test Mac" >"$S/hub.log" 2>&1 &
 PID=$!
@@ -31,6 +31,8 @@ fail() { echo "FAIL: $1"; cat "$S/hub.log"; exit 1; }
 [ -f "$B/From MPC/MPC Controller/Export 1.wav" ] || fail "SEND TO FOLDER didn't land"
 [ -f "$B/From MPC/MPC Controller/Bounce.wav" ] || fail "the picked file didn't land"
 [ -f "$B/Get Producers Paid/Export 1.wav" ] || fail "SEND TO GPP didn't land"
-[ -f "$H/Documents/GPP Link/From Computer/Night Drive.wav" ] || fail "SEND TO MPC didn't land"
+[ -f "$B/MPC Controller/From Computer/Night Drive.wav" ] || fail "SEND TO MPC didn't land in Beats/MPC Controller/From Computer"
+curl -s "localhost:47800/api/list?format=tsv" | grep -q "$(printf '\t')MPC Controller/" && fail "the hub lists the MPC Controller folder"
+[ ! -d "$H/Documents" ] || fail "made a Documents folder"
 [ -z "$FAILED" ] || fail "see above"
 echo "controller test: files all in place"

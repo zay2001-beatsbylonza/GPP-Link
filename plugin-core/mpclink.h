@@ -97,6 +97,10 @@ int mpclink_fetch_preview(mpclink_ctx *ctx, const char *path, unsigned char **ou
  * which returns it as 16-bit stereo 44.1 kHz WAV. Nothing is kept there. */
 int mpclink_preview_file(mpclink_ctx *ctx, const char *local_file, unsigned char **out, size_t *out_len, size_t max_bytes);
 
+/* The hub's Beats folder (full path), told only to a plugin on the same computer
+ * (GPP Link for MPC 3 controller mode keeps its folders in it). "" when not given. */
+int mpclink_hub_folder(mpclink_ctx *ctx, char *buf, size_t buf_len);
+
 /* Has the phone page cued a beat for this MPC's Mac Beat picker? Writes its
  * path to buf ("" when nothing is cued). Each cue is returned once. */
 int mpclink_take_cue(mpclink_ctx *ctx, char *buf, size_t buf_len);
