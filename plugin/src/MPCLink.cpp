@@ -306,7 +306,7 @@ public:
     // Buttons only raise a flag; the worker does the work. (May run on any thread: keep it trivial.)
     void parameterChanged(int index, float v) override
     {
-        if (selfSet_) return;   // our own screen updates
+        if (selfSetting()) return;   // our own screen updates (on the thread making them)
         if (index == kPlay)   // any tap flips play/stop; a duplicate tap just re-shows the real state
         {
             if (!press(playReq_, playAt_)) playSync_ = true;
@@ -317,13 +317,20 @@ public:
         {
             // The jog wheel (or a Q-Link) jumps many values per click over the 0..999 range,
             // which lands past the end of a short list (12 files showed only the newest and
-            // oldest). So count clicks, not values: each change moves one file; the worker
-            // applies it and puts the picker back on a real file.
+            // oldest). So count clicks, not values: each change moves one file, and the picker
+            // is put straight back on that file. The worker then tells the MPC's screen.
             const int v = getInt(index);
-            const int d = v - seen_[slot].exchange(v);
+            const int d = v - seen_[slot].load();
             if (d != 0)
             {
-                turn_[slot].fetch_add(d > 0 ? 1 : -1);
+                const int n = count_[slot].load();
+                const int next = std::max(0, std::min(n > 0 ? n - 1 : 0, at_[slot].load() + (d > 0 ? 1 : -1)));
+                at_[slot] = next;
+                seen_[slot] = next;
+                selfSetting() = true;
+                set(index, (float)next);
+                selfSetting() = false;
+                tellScreen_[slot] = true;
                 turned_ = true;
                 wake_.notify_all();
             }
@@ -348,7 +355,9 @@ public:
     bool formatValue(int index, float plain, std::string& out) override
     {
         std::lock_guard<std::mutex> lk(textMu_);
-        const int i = (int)std::lround(plain);
+        // a picker shows the file it's really on (the MPC may still hold the jog wheel's raw value)
+        const int slot = pickerSlot(index);
+        const int i = slot >= 0 ? at_[slot].load() : (int)std::lround(plain);
         switch (index)
         {
             case kStatus: out = fitText(status_); return true;
@@ -573,6 +582,7 @@ private:
                 || !std::equal(found.begin(), found.end(), stems_.begin(),
                                [](const StemsFolder& a, const StemsFolder& b) { return a.path == b.path && a.files == b.files; });
             stems_.swap(found);
+            countLists();
         }
         if (changed) { requestDisplayUpdate(); posDirty_ = true; }
     }
@@ -844,6 +854,7 @@ private:
             changed = files != macFiles_;
             keep = newIndexOf(kMacBeat, macFiles_, files);
             macFiles_.swap(files);
+            countLists();
         }
         if (keep >= 0)
         {
@@ -865,6 +876,7 @@ private:
             keepRecv = newIndexOf(kRecv, recvFiles_, recv);
             mpcFiles_.swap(files);
             recvFiles_.swap(recv);
+            countLists();
         }
         if (keepMpc >= 0) setSelf(kMpcBeat, (float)keepMpc);
         if (keepRecv >= 0)
@@ -991,25 +1003,23 @@ private:
         }
     }
 
-    // Worker: move each turned picker one file per click, never past either end.
+    // Worker: tell the MPC's screen where the turned pickers really are now.
     void applyTurns()
     {
         if (!turned_.exchange(false)) return;
         static const int pickers[4] = { kMacBeat, kMpcBeat, kStems, kRecv };
         for (int slot = 0; slot < 4; ++slot)
-        {
-            const int t = turn_[slot].exchange(0);
-            if (t == 0) continue;
-            size_t n;
-            {
-                std::lock_guard<std::mutex> lk(textMu_);
-                n = slot == 0 ? macFiles_.size() : slot == 1 ? mpcFiles_.size() : slot == 2 ? stems_.size() : recvFiles_.size();
-            }
-            const int last = n ? (int)n - 1 : 0;
-            const int next = std::max(0, std::min(last, at_[slot] + t));
-            setSelf(pickers[slot], (float)next);
-        }
+            if (tellScreen_[slot].exchange(false)) notifyHostParameterChanged(pickers[slot]);
         posDirty_ = true;
+    }
+
+    // How long each picker's list is (read by parameterChanged without a lock). textMu_ held.
+    void countLists()
+    {
+        count_[0] = (int)macFiles_.size();
+        count_[1] = (int)mpcFiles_.size();
+        count_[2] = (int)stems_.size();
+        count_[3] = (int)recvFiles_.size();
     }
 
     // Change one of our own values (a readout, a light, the reels) and tell the screen,
@@ -1020,11 +1030,11 @@ private:
         if (slot >= 0)   // a picker we moved ourselves: that's where it is now, not a turn
         {
             at_[slot] = (int)std::lround(plain);
-            seen_[slot] = at_[slot];
+            seen_[slot] = at_[slot].load();
         }
-        selfSet_ = true;
+        selfSetting() = true;
         set(index, plain);
-        selfSet_ = false;
+        selfSetting() = false;
         notifyHostParameterChanged(index);
     }
 
@@ -1053,11 +1063,14 @@ private:
     std::atomic<bool> toMpcReq_{false}, toFolderReq_{false}, toGppReq_{false}, toStemsReq_{false}, playReq_{false},
                       recvFolderReq_{false}, recvGppReq_{false};
     std::atomic<long long> toMpcAt_{0}, toFolderAt_{0}, toGppAt_{0}, toStemsAt_{0}, playAt_{0}, recvFolderAt_{0}, recvGppAt_{0};
-    std::atomic<bool> selfSet_{false}, playSync_{false}, posDirty_{true};
+    // True only on the thread inside setSelf: set() calls parameterChanged straight back on
+    // that thread. (One flag for everyone ignored the MPC's own turns while the worker was
+    // updating the reels or a readout.)
+    static bool& selfSetting() { static thread_local bool on = false; return on; }
+    std::atomic<bool> playSync_{false}, posDirty_{true};
     // jog wheel: clicks waiting to be applied, the value last seen, the file each picker is on
-    std::atomic<int> turn_[4] = {}, seen_[4] = {};
-    std::atomic<bool> turned_{false};
-    int at_[4] = {};   // worker only
+    std::atomic<int> seen_[4] = {}, at_[4] = {}, count_[4] = {};
+    std::atomic<bool> tellScreen_[4] = {}, turned_{false};
 
     // cassette: the audio thread reads active_/pos_/playing_; everything else is the worker's
     std::atomic<Tape*> active_{nullptr};
