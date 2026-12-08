@@ -151,6 +151,13 @@ int main(int argc, char** argv)
     e->setParameter(e, kMacBeat, 0.0f);   // back to the newest beat for the cassette tests
     expectText(e, kMacBeat, "Trap Beat 140", 5, "turning Mac Beat still works after a cue");
 
+    // the jog wheel jumps many values per click: it must still move one file at a time,
+    // and turning back from the end goes back one, not to the start
+    e->setParameter(e, kMacBeat, 900.0f / 999.0f);
+    expectText(e, kMacBeat, "hat.wav", 5, "a big jog-wheel jump moves one file");
+    e->setParameter(e, kMacBeat, 0.0f);
+    expectText(e, kMacBeat, "Trap Beat 140", 5, "turning back moves one file back");
+
     // stems: the Mac copies a Beats folder to Get Producers Paid/Stems
     expectText(e, kStems, "Song B Stems (2)", 15, "Computer Stems lists the Beats folder's stems folders");
     press(e, kToStems);

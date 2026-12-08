@@ -312,9 +312,26 @@ public:
             if (!press(playReq_, playAt_)) playSync_ = true;
             return;
         }
-        if (index == kMacBeat) { tapeSrc_.store(0); posDirty_ = true; return; }   // the cassette follows the last picker turned
-        if (index == kRecv)    { tapeSrc_.store(1); posDirty_ = true; return; }
-        if (index == kMpcBeat || index == kStems) { posDirty_ = true; return; }
+        const int slot = pickerSlot(index);
+        if (slot >= 0)
+        {
+            // The jog wheel (or a Q-Link) jumps many values per click over the 0..999 range,
+            // which lands past the end of a short list (12 files showed only the newest and
+            // oldest). So count clicks, not values: each change moves one file; the worker
+            // applies it and puts the picker back on a real file.
+            const int v = getInt(index);
+            const int d = v - seen_[slot].exchange(v);
+            if (d != 0)
+            {
+                turn_[slot].fetch_add(d > 0 ? 1 : -1);
+                turned_ = true;
+                wake_.notify_all();
+            }
+            if (index == kMacBeat) tapeSrc_.store(0);   // the cassette follows the last picker turned
+            if (index == kRecv) tapeSrc_.store(1);
+            posDirty_ = true;
+            return;
+        }
         if (v < 0.5f) return;
         switch (index)
         {
@@ -450,6 +467,7 @@ private:
             if (recvFolderReq_.exchange(false)) { doSendRecv(false); release(kRecvToFolder); }
             if (recvGppReq_.exchange(false))    { doSendRecv(true);  release(kRecvToGpp); }
             if (playReq_.exchange(false))     togglePlay();
+            applyTurns();
             tickTape();
             showSource();
             if (posDirty_.exchange(false)) bumpCounters();
@@ -475,7 +493,7 @@ private:
     bool sleepFor(int ms)
     {
         std::unique_lock<std::mutex> lk(wakeMu_);
-        wake_.wait_for(lk, std::chrono::milliseconds(ms), [this] { return stop_.load(); });
+        wake_.wait_for(lk, std::chrono::milliseconds(ms), [this] { return stop_.load() || turned_.load(); });
         return stop_.load();
     }
 
@@ -940,6 +958,7 @@ private:
             for (int b : { kToMpc, kToFolder, kToGpp, kToStems, kRecvToFolder, kRecvToGpp }) release(b);
             setActivity("Not connected yet");
         }
+        applyTurns();
         if (posDirty_.exchange(false)) bumpCounters();
         if (playReq_.exchange(false))
         {
@@ -959,10 +978,50 @@ private:
         if (getNormalised(index) > 0.0f) setSelf(index, 0.0f);
     }
 
+    // The four pickers, in turn_/seen_/at_ order.
+    static int pickerSlot(int index)
+    {
+        switch (index)
+        {
+            case kMacBeat: return 0;
+            case kMpcBeat: return 1;
+            case kStems: return 2;
+            case kRecv: return 3;
+            default: return -1;
+        }
+    }
+
+    // Worker: move each turned picker one file per click, never past either end.
+    void applyTurns()
+    {
+        if (!turned_.exchange(false)) return;
+        static const int pickers[4] = { kMacBeat, kMpcBeat, kStems, kRecv };
+        for (int slot = 0; slot < 4; ++slot)
+        {
+            const int t = turn_[slot].exchange(0);
+            if (t == 0) continue;
+            size_t n;
+            {
+                std::lock_guard<std::mutex> lk(textMu_);
+                n = slot == 0 ? macFiles_.size() : slot == 1 ? mpcFiles_.size() : slot == 2 ? stems_.size() : recvFiles_.size();
+            }
+            const int last = n ? (int)n - 1 : 0;
+            const int next = std::max(0, std::min(last, at_[slot] + t));
+            setSelf(pickers[slot], (float)next);
+        }
+        posDirty_ = true;
+    }
+
     // Change one of our own values (a readout, a light, the reels) and tell the screen,
     // without it counting as a tap.
     void setSelf(int index, float plain)
     {
+        const int slot = pickerSlot(index);
+        if (slot >= 0)   // a picker we moved ourselves: that's where it is now, not a turn
+        {
+            at_[slot] = (int)std::lround(plain);
+            seen_[slot] = at_[slot];
+        }
         selfSet_ = true;
         set(index, plain);
         selfSet_ = false;
@@ -995,6 +1054,10 @@ private:
                       recvFolderReq_{false}, recvGppReq_{false};
     std::atomic<long long> toMpcAt_{0}, toFolderAt_{0}, toGppAt_{0}, toStemsAt_{0}, playAt_{0}, recvFolderAt_{0}, recvGppAt_{0};
     std::atomic<bool> selfSet_{false}, playSync_{false}, posDirty_{true};
+    // jog wheel: clicks waiting to be applied, the value last seen, the file each picker is on
+    std::atomic<int> turn_[4] = {}, seen_[4] = {};
+    std::atomic<bool> turned_{false};
+    int at_[4] = {};   // worker only
 
     // cassette: the audio thread reads active_/pos_/playing_; everything else is the worker's
     std::atomic<Tape*> active_{nullptr};
