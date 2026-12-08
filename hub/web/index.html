@@ -72,9 +72,9 @@
   .smp select { flex:1 1 200px; min-width:0; padding:9px 12px; border-radius:10px; border:1px solid var(--line); background:#000; color:var(--ink); font:inherit; }
   .smp .sendfolder { background:var(--accent); color:#fff; }
   button.tofolder { border:1px solid var(--yellow); background:transparent; color:var(--yellow); border-radius:8px; padding:7px 10px; font:inherit; font-weight:600; cursor:pointer; white-space:nowrap; }
-  button.togpp, button.tosample { border:0; background:var(--accent); color:#fff; border-radius:8px; padding:8px 12px; font:inherit; font-weight:600; cursor:pointer; white-space:nowrap; }
+  button.togpp, button.tosample, button.filegpp { border:0; background:var(--accent); color:#fff; border-radius:8px; padding:8px 12px; font:inherit; font-weight:600; cursor:pointer; white-space:nowrap; }
   button.tosample { background:var(--yellow); color:#000; }
-  button.tofolder:disabled, button.togpp:disabled, button.tosample:disabled { opacity:.35; cursor:default; }
+  button.tofolder:disabled, button.togpp:disabled, button.tosample:disabled, button.filegpp:disabled { opacity:.35; cursor:default; }
   button.done { background:var(--yellow) !important; color:#000 !important; border-color:var(--yellow) !important; }
   #toast { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); background:var(--yellow); color:#000; padding:10px 16px; border-radius:10px; font-size:14px; opacity:0; transition:opacity .2s; pointer-events:none; }
   #toast.show { opacity:1; }
@@ -143,8 +143,18 @@ function renderFiles() {
     return `<li><div class="f"><b>${esc(f.name)}</b><i>${esc(dir)} · ${size(f.size)}</i></div>
       <button class="cue" data-i="${i}" ${target?'':'disabled'} title="Make this the MPC's Computer Files pick">Cue</button>
       <button class="send" data-i="${i}" ${target?'':'disabled'}>${target ? 'Send to ' + esc(target) : 'Send'}</button>
+      <button class="filegpp" data-i="${i}" ${f.path.startsWith('Get Producers Paid/') ? 'disabled title="Already in Get Producers Paid"' : ''}>Send to GPP</button>
       ${smp && smp.connected && !smp.noRoot ? `<button class="tosample" data-i="${i}">Send to MPC Sample</button>` : ''}</li>`;
   }).join('');
+  ul.querySelectorAll('.filegpp').forEach(b => b.onclick = async () => {
+    const f = list[+b.dataset.i];
+    b.disabled = true; b.textContent = 'Sending…';
+    try {
+      const r = await fetch('/api/gpp/send', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ path: f.path }) });
+      b.textContent = r.ok ? 'Sent to GPP' : 'Try again';
+      if (r.ok) { b.classList.add('done'); loadGPP(); } else b.disabled = false;
+    } catch (e) { b.textContent = 'Try again'; b.disabled = false; }
+  });
   ul.querySelectorAll('.cue').forEach(b => b.onclick = async () => {
     const f = list[+b.dataset.i];
     const r = await fetch('/api/cue', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ device: target, path: f.path }) });

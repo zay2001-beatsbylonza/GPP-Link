@@ -141,6 +141,7 @@ func main() {
 	mux.HandleFunc("GET /api/gpp", h.gppStatus)
 	mux.HandleFunc("POST /api/gpp/pair", h.gppPair)
 	mux.HandleFunc("POST /api/gpp/disconnect", h.gppDisconnect)
+	mux.HandleFunc("POST /api/gpp/send", h.gppSend)
 	mux.HandleFunc("GET /api/sample", h.sampleStatus)
 	mux.HandleFunc("POST /api/sample/pick", h.samplePick)
 	mux.HandleFunc("POST /api/sample/folder", h.sampleFolder)
