@@ -194,24 +194,6 @@ private:
         openFileBrowser(opts);
     }
 
-    // ".../BEATS FOLDER/MPC Controller/From Computer" -> "BEATS FOLDER › MPC Controller › From Computer"
-    static std::string folderPath(const std::string& dir)
-    {
-        if (dir.empty()) return "(waiting for the hub)";
-        std::vector<std::string> parts;
-        size_t start = 0;
-        for (size_t i = 0; i <= dir.size(); ++i)
-            if (i == dir.size() || dir[i] == '/')
-            {
-                if (i > start) parts.push_back(dir.substr(start, i - start));
-                start = i + 1;
-            }
-        std::string out;
-        for (size_t i = parts.size() > 3 ? parts.size() - 3 : 0; i < parts.size(); ++i)
-            out += (out.empty() ? "" : " \u203a ") + parts[i];
-        return out;
-    }
-
     // ---- drawing ----
 
     void image(const NanoImage& img, float x, float y, float w, float h, int frame = 0, int frames = 1)
@@ -338,7 +320,7 @@ private:
         if (n) name = names[(size_t)i];
         else if (p.list == kListMac) name = view_.connected ? "(Beats folder empty)" : "(not connected)";
         else if (p.list == kListStems) name = view_.connected ? "(no stems folders)" : "(not connected)";
-        else if (p.list == kListMpc) name = "(export to GPP Link › To Computer)";
+        else if (p.list == kListMpc) name = view_.outboxDir.empty() ? "(not connected)" : "(export to " + folderLine(view_.outboxDir) + ")";
         else name = "(nothing received yet)";
         // between the arrows: as big as fits (26 down to 20), then shortened in the middle
         const float room = w - 2 * 58;
