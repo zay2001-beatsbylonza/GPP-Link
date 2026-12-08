@@ -263,6 +263,25 @@ private:
         label(1256, 31, who, sans_, 17, view_.connected ? kGray : kRed, ALIGN_RIGHT | ALIGN_MIDDLE);
     }
 
+    // ".../BEATS FOLDER/MPC Controller/From Computer" -> "BEATS FOLDER › MPC Controller › From Computer"
+    static std::string folderLine(const std::string& dir)
+    {
+        if (dir.empty()) return "Beats › MPC Controller › From Computer";
+        std::vector<std::string> parts;
+        size_t a = 0;
+        while (a <= dir.size())
+        {
+            size_t b = dir.find_first_of("/\\", a);
+            if (b == std::string::npos) b = dir.size();
+            if (b > a) parts.push_back(dir.substr(a, b - a));
+            a = b + 1;
+        }
+        std::string out;
+        for (size_t i = parts.size() > 3 ? parts.size() - 3 : 0; i < parts.size(); ++i)
+            out += (out.empty() ? "" : " › ") + parts[i];
+        return out;
+    }
+
     void drawPage()
     {
         image(tab_ == 0 ? deckA_ : deckB_, 0, 0, 1280, 628);
@@ -270,7 +289,7 @@ private:
         {
             beginPath(); rect(40, 200, 326, 96); fillColor(kPanel); fill();
             label(44, 216, "Load them in MPC 3's browser:", sans_, 16, kGray, ALIGN_LEFT | ALIGN_MIDDLE);
-            label(44, 242, "Documents › GPP Link › From Computer", bold_, 16, kYellow, ALIGN_LEFT | ALIGN_MIDDLE);
+            label(44, 242, fit(folderLine(view_.inboxDir), bold_, 16, 318), bold_, 16, kYellow, ALIGN_LEFT | ALIGN_MIDDLE);
             label(44, 272, "NEWEST FIRST  ·  ARROWS OR MOUSE WHEEL", sans_, 13, kDim, ALIGN_LEFT | ALIGN_MIDDLE);
         }
         for (int k = 0; k < 2; ++k) image(reel_, kReels[k][0], kReels[k][1], 124, 124, view_.reel, kReelFrames);
