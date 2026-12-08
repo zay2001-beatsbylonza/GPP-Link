@@ -79,6 +79,31 @@ static void expectFile(const std::string& path, int seconds, const char* what)
     check(ok, what, path);
 }
 
+// one jog-wheel click on a picker: the MPC jumps the value a long way (here 50 of 0..999);
+// the plugin must move just one file and put the value back on that file
+static void click(AEffect* e, int i, int dir)
+{
+    const float cur = e->getParameter(e, i);
+    float to = cur + (dir > 0 ? 50.0f : -50.0f) / 999.0f;
+    to = std::max(0.0f, std::min(1.0f, to));
+    if (to != cur) e->setParameter(e, i, to);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+}
+
+// click a picker back to the top, then forward until it shows needle
+static bool turnTo(AEffect* e, int i, const char* needle)
+{
+    for (int k = 0; k < 40 && e->getParameter(e, i) > 0.0f; ++k) click(e, i, -1);
+    for (int k = 0; k < 40; ++k)
+    {
+        if (display(e, i).find(needle) != std::string::npos) return true;
+        click(e, i, 1);
+    }
+    return display(e, i).find(needle) != std::string::npos;
+}
+
+static int posOf(AEffect* e, int posParam) { return std::atoi(display(e, posParam).c_str()); }   // "3 / 12" -> 3
+
 // a button press as the MPC sends it: value up, then back down
 static void press(AEffect* e, int i)
 {
@@ -148,8 +173,19 @@ int main(int argc, char** argv)
           "the phone page cues a beat", "");
     expectText(e, kStatus, "Cued from phone: hat.wav", 30, "a cue from the phone shows");
     expectText(e, kMacBeat, "hat.wav", 5, "the cued beat becomes the Mac Beat");
-    e->setParameter(e, kMacBeat, 0.0f);   // back to the newest beat for the cassette tests
-    expectText(e, kMacBeat, "Trap Beat 140", 5, "turning Mac Beat still works after a cue");
+    check(turnTo(e, kMacBeat, "Trap Beat 140"), "turning Mac Beat still works after a cue", display(e, kMacBeat));   // for the cassette tests
+
+    // the jog wheel jumps many values per click: it must still move one file at a time
+    // (12 received files used to show only the newest and the oldest)
+    {
+        const int before = posOf(e, kMacPos);
+        e->setParameter(e, kMacBeat, 900.0f / 999.0f);   // one big click forward
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        const int after = posOf(e, kMacPos);
+        check(after == before + 1, "a big jog-wheel jump moves one file", display(e, kMacPos));
+        e->setParameter(e, kMacBeat, 0.0f);              // one big click back
+        expectText(e, kMacBeat, "Trap Beat 140", 5, "turning back moves one file back");
+    }
 
     // stems: the Mac copies a Beats folder to Get Producers Paid/Stems
     expectText(e, kStems, "Song B Stems (2)", 15, "Computer Stems lists the Beats folder's stems folders");
@@ -213,11 +249,11 @@ int main(int argc, char** argv)
     press(e, kPlay);
     expectText(e, kStatus, "0:00 /", 10, "PLAY after STOP starts from the front");
     // browse while it plays: turning the picker keeps the beat going
-    e->setParameter(e, kMacBeat, 1.0f / 999.0f);
+    click(e, kMacBeat, 1);
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     check(e->getParameter(e, kPlay) > 0.5f, "turning the picker keeps the beat playing", display(e, kPlay));
     expectText(e, kStatus, "Trap Beat 140", 3, "the playing beat stays on the display");
-    e->setParameter(e, kMacBeat, 0.0f);   // back to the playing beat: PLAY now stops it
+    click(e, kMacBeat, -1);   // back to the playing beat: PLAY now stops it
     std::this_thread::sleep_for(std::chrono::milliseconds(700));
     press(e, kPlay);
 
@@ -242,7 +278,18 @@ int main(int argc, char** argv)
     }
     check(found, "Received lists the beat that arrived in From Computer", display(e, kRecv));
     expectText(e, kRecvPos, " / ", 5, "Received shows its place in the list");
-    expectText(e, kStatus, "Cassette: Received", 5, "turning Received switches the cassette to it");
+    {
+        // a beat arriving from the phone queue can write over the message: switch again if so
+        bool shown = waitFor(e, kStatus, "Cassette: Received", 2);
+        for (int k = 0; k < 3 && !shown; ++k)
+        {
+            e->setParameter(e, kMacBeat, e->getParameter(e, kMacBeat));   // touch Computer Files (no move)
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            e->setParameter(e, kRecv, e->getParameter(e, kRecv));         // and back to Received
+            shown = waitFor(e, kStatus, "Cassette: Received", 2);
+        }
+        check(shown, "turning Received switches the cassette to it", display(e, kStatus));
+    }
     press(e, kPlay);
     expectText(e, kStatus, "/ 0:03", 20, "PLAY plays the received beat (the Mac converts it)");
     std::this_thread::sleep_for(std::chrono::milliseconds(1200));
