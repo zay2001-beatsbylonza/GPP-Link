@@ -25,6 +25,10 @@ jobs:
         run: cc -std=c99 -Wall -Wextra -Werror -O2 -o cli-linux plugin-core/mpclink.c plugin-core/mpclink_cli.c
       - name: End-to-end test
         run: sh tests/e2e.sh ./hub-linux ./cli-linux
+      - name: MPC 3 controller mode (the desktop plugin's engine) against the hub
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread tests/controller_test.cpp desktop-plugin/mpclink_core.cpp -o controller_test
+          sh tests/controller_test.sh ./hub-linux ./controller_test
 
   mac-hub:
     needs: test
@@ -225,10 +229,129 @@ jobs:
           name: GPP-Link-Release
           path: release/*.zip
 
+  # GPP Link for MPC 3 in controller mode (and other DAWs): VST3 and AU, universal. Built with DPF.
+  desktop-plugin-mac:
+    needs: test
+    # Intel Mac servers: GitHub's Apple Silicon ones are often too busy. It still builds for both.
+    runs-on: macos-15-intel
+    env:
+      DPF_COMMIT: 4238e1c7f0351bbe488d79f0899c540543ac7583
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - name: Controller mode on a Mac, against the Mac hub
+        run: |
+          go -C hub build -o ../hub-mac .
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror tests/controller_test.cpp desktop-plugin/mpclink_core.cpp -o controller_test
+          sh tests/controller_test.sh ./hub-mac ./controller_test
+      - name: Get DPF (DISTRHO Plugin Framework)
+        run: |
+          git clone https://github.com/DISTRHO/DPF dpf
+          git -C dpf checkout "$DPF_COMMIT"
+          git -C dpf submodule update --init --recursive
+      - name: Build VST3 and AU (universal)
+        working-directory: desktop-plugin
+        run: |
+          make macos-universal-10.15 DPF_PATH=../dpf NOOPT=true -j3
+          ls bin
+          lipo -info "bin/GPP-Link.vst3/Contents/MacOS/GPP-Link" "bin/GPP-Link.component/Contents/MacOS/GPP-Link"
+      - name: Sign (ad hoc, so Apple Silicon will load them)
+        working-directory: desktop-plugin/bin
+        run: |
+          codesign --force --deep -s - "GPP-Link.vst3"
+          codesign --force --deep -s - "GPP-Link.component"
+      - name: Apple's AU validator
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "desktop-plugin/bin/GPP-Link.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          auval -v aufx GpLk Bbyl | tee auval.log
+          grep -q "AU VALIDATION SUCCEEDED" auval.log
+      - name: Package
+        run: |
+          mkdir -p "dist/GPP Link Desktop Plugin"
+          cp -R desktop-plugin/bin/GPP-Link.vst3 desktop-plugin/bin/GPP-Link.component "desktop-plugin/Install GPP Link Desktop.command" desktop-plugin/README.md LICENSE "dist/GPP Link Desktop Plugin/"
+          chmod +x "dist/GPP Link Desktop Plugin/Install GPP Link Desktop.command"
+          (cd dist && ditto -c -k --keepParent "GPP Link Desktop Plugin" GPP-Link-Desktop-Plugin-Mac.zip)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GPP-Link-Desktop-Plugin-Mac
+          path: dist/GPP-Link-Desktop-Plugin-Mac.zip
+
+  # The desktop plugin for Windows: VST3, 64-bit, built on Linux with MinGW (everything linked in, no extra DLLs).
+  desktop-plugin-windows:
+    needs: test
+    runs-on: ubuntu-24.04
+    env:
+      DPF_COMMIT: 4238e1c7f0351bbe488d79f0899c540543ac7583
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get MinGW and DPF
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++-mingw-w64-x86-64-posix gcc-mingw-w64-x86-64-posix zip
+          git clone https://github.com/DISTRHO/DPF dpf
+          git -C dpf checkout "$DPF_COMMIT"
+          git -C dpf submodule update --init --recursive
+      - name: Build the Windows VST3
+        working-directory: desktop-plugin
+        run: |
+          make vst3 DPF_PATH=../dpf NOOPT=true -j4 \
+            CC=x86_64-w64-mingw32-gcc-posix CXX=x86_64-w64-mingw32-g++-posix \
+            AR=x86_64-w64-mingw32-ar WINDRES=x86_64-w64-mingw32-windres
+          find bin -type f
+          x86_64-w64-mingw32-objdump -p bin/GPP-Link.vst3/Contents/x86_64-win/GPP-Link.vst3 | grep "DLL Name"
+      - name: Build the controller test for Windows
+        run: x86_64-w64-mingw32-g++-posix -std=c++17 -O2 -Wall -static -pthread -o controller_test.exe tests/controller_test.cpp desktop-plugin/mpclink_core.cpp -lws2_32
+      - name: Package
+        run: |
+          mkdir -p "dist/GPP Link Desktop Plugin (Windows)"
+          cp -R desktop-plugin/bin/GPP-Link.vst3 "desktop-plugin/Install GPP Link Desktop (Windows).bat" desktop-plugin/README.md LICENSE "dist/GPP Link Desktop Plugin (Windows)/"
+          sed -i 's/$/\r/' "dist/GPP Link Desktop Plugin (Windows)/Install GPP Link Desktop (Windows).bat" "dist/GPP Link Desktop Plugin (Windows)/README.md"
+          (cd dist && zip -qr GPP-Link-Desktop-Plugin-Windows.zip "GPP Link Desktop Plugin (Windows)")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GPP-Link-Desktop-Plugin-Windows
+          path: dist/GPP-Link-Desktop-Plugin-Windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: controller-test-windows
+          path: controller_test.exe
+
+  # On a real Windows machine: the VST3 must load with no missing DLLs, and controller mode must work with the Windows hub.
+  desktop-plugin-windows-test:
+    needs: [desktop-plugin-windows, windows-hub]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: GPP-Link-Desktop-Plugin-Windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: controller-test-windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: GPP-Link-Windows
+      - name: Load the plugin and ask for its factory
+        shell: pwsh
+        run: |
+          Expand-Archive GPP-Link-Desktop-Plugin-Windows.zip -DestinationPath w
+          $dll = Resolve-Path "w/GPP Link Desktop Plugin (Windows)/GPP-Link.vst3/Contents/x86_64-win/GPP-Link.vst3"
+          python -c "import ctypes,sys; d=ctypes.WinDLL(sys.argv[1]); f=d.GetPluginFactory; f.restype=ctypes.c_void_p; p=f(); print('factory', hex(p or 0)); sys.exit(0 if p else 1)" $dll
+      - name: Controller mode against the Windows hub
+        shell: bash
+        run: |
+          unzip -q GPP-Link-Windows.zip -d hubzip
+          HUB="hubzip/GPP Link/gpp-link-hub.exe"   # the Intel/AMD one (the runner is x64)
+          PYTHON=python sh tests/controller_test.sh "$HUB" ./controller_test.exe
+
   # Publish a release on GitHub with a tag like v1.0.0 (matching plugin.json) and this attaches the files to it.
   release:
     if: github.event_name == 'release'
-    needs: [mac-hub, mac-smoke, windows-hub, windows-smoke, plugin]
+    needs: [mac-hub, mac-smoke, windows-hub, windows-smoke, plugin, desktop-plugin-mac, desktop-plugin-windows-test]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -241,4 +364,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber art/GPP-Link-Release/*.zip art/GPP-Link-Mac/*.zip art/GPP-Link-Windows/*.zip
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber art/GPP-Link-Release/*.zip art/GPP-Link-Mac/*.zip art/GPP-Link-Windows/*.zip art/GPP-Link-Desktop-Plugin-Mac/*.zip art/GPP-Link-Desktop-Plugin-Windows/*.zip

@@ -1,23 +1,155 @@
-/* mpclink: MPC side of GPP Link. See mpclink.h. */
-#define _POSIX_C_SOURCE 200809L
-#define _DEFAULT_SOURCE
+/* mpclink: MPC side of GPP Link. See mpclink.h.
+ * Builds on the MPCs (Linux), and also on Mac and Windows for the GPP Link
+ * desktop plugin (MPC 3 in controller mode); the platform bits are just below. */
+#ifdef _WIN32
+#  ifndef _WIN32_WINNT
+#    define _WIN32_WINNT 0x0600   /* Vista or newer: WSAPoll, inet_pton */
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <winsock2.h>
+#  include <ws2tcpip.h>
+#  include <windows.h>
+#  include <process.h>
+#  include <sys/types.h>
+#  include <sys/stat.h>
+#else
+#  define _POSIX_C_SOURCE 200809L
+#  define _DEFAULT_SOURCE
+#  ifdef __APPLE__
+#    define _DARWIN_C_SOURCE
+#  endif
+#  include <arpa/inet.h>
+#  include <fcntl.h>
+#  include <netdb.h>
+#  include <netinet/in.h>
+#  include <poll.h>
+#  include <strings.h>
+#  include <sys/socket.h>
+#  include <sys/stat.h>
+#  include <sys/time.h>
+#  include <sys/types.h>
+#  include <unistd.h>
+#endif
 #include "mpclink.h"
 
-#include <arpa/inet.h>
 #include <errno.h>
-#include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/time.h>
-#include <sys/types.h>
-#include <unistd.h>
+
+/* ---------- platform: sockets and files ---------- */
+
+#ifdef _WIN32
+typedef SOCKET mpl_sock;
+#define MPL_BAD_SOCK INVALID_SOCKET
+#define MPL_SEND_FLAGS 0
+#define strtok_r strtok_s
+#define strncasecmp _strnicmp
+
+static void sock_startup(void) {
+    static volatile LONG done = 0;
+    if (InterlockedCompareExchange(&done, 1, 0) == 0) { WSADATA w; WSAStartup(MAKEWORD(2, 2), &w); }
+}
+static void sock_close(mpl_sock s) { closesocket(s); }
+static void sock_nonblock(mpl_sock s, int on) { u_long v = (u_long)on; ioctlsocket(s, FIONBIO, &v); }
+static int sock_pending(void) { return WSAGetLastError() == WSAEWOULDBLOCK; }
+static void sock_timeouts(mpl_sock s, int ms) {
+    DWORD v = (DWORD)ms;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&v, sizeof v);
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&v, sizeof v);
+}
+static int sock_wait(mpl_sock s, short ev, int ms) {
+    WSAPOLLFD p;
+    p.fd = s; p.events = ev; p.revents = 0;
+    return WSAPoll(&p, 1, ms) > 0 ? 0 : -1;
+}
+/* file names are UTF-8; Windows wants them as wide characters */
+static int widen(const char *in, wchar_t *out, int n) {
+    return MultiByteToWideChar(CP_UTF8, 0, in, -1, out, n) > 0 ? 0 : -1;
+}
+static FILE *file_open(const char *path, const char *mode) {
+    wchar_t w[1100], m[8];
+    if (widen(path, w, 1100) || widen(mode, m, 8)) return NULL;
+    return _wfopen(w, m);
+}
+static int path_exists(const char *path) {
+    wchar_t w[1100];
+    return widen(path, w, 1100) == 0 && GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES;
+}
+static int dir_make(const char *path) {
+    wchar_t w[1100];
+    if (widen(path, w, 1100)) return -1;
+    if (CreateDirectoryW(w, NULL)) return 0;
+    {
+        DWORD a = GetFileAttributesW(w);
+        return (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) ? 0 : -1;
+    }
+}
+static int file_rename(const char *from, const char *to) {
+    wchar_t a[1100], b[1100];
+    if (widen(from, a, 1100) || widen(to, b, 1100)) return -1;
+    return MoveFileW(a, b) ? 0 : -1;
+}
+static void file_remove(const char *path) {
+    wchar_t w[1100];
+    if (widen(path, w, 1100) == 0) DeleteFileW(w);
+}
+static long long file_size_if_regular(FILE *f) {
+    struct _stat64 st;
+    if (_fstat64(_fileno(f), &st) || !(st.st_mode & _S_IFREG)) return -1;
+    return (long long)st.st_size;
+}
+static long proc_id(void) { return (long)_getpid(); }
+#else
+typedef int mpl_sock;
+#define MPL_BAD_SOCK (-1)
+#ifdef MSG_NOSIGNAL
+#define MPL_SEND_FLAGS MSG_NOSIGNAL
+#else
+#define MPL_SEND_FLAGS 0   /* macOS: SO_NOSIGPIPE is set on the socket instead */
+#endif
+
+static void sock_startup(void) {}
+static void sock_close(mpl_sock s) { close(s); }
+static void sock_nonblock(mpl_sock s, int on) {
+    int fl = fcntl(s, F_GETFL, 0);
+    fcntl(s, F_SETFL, on ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK));
+}
+static int sock_pending(void) { return errno == EINPROGRESS; }
+static void sock_timeouts(mpl_sock s, int ms) {
+    struct timeval tv;
+    tv.tv_sec = ms / 1000;
+    tv.tv_usec = (ms % 1000) * 1000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+#ifdef SO_NOSIGPIPE
+    { int one = 1; setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); }
+#endif
+}
+static int sock_wait(mpl_sock s, short ev, int ms) {
+    struct pollfd p;
+    int r;
+    p.fd = s; p.events = ev; p.revents = 0;
+    do { r = poll(&p, 1, ms); } while (r < 0 && errno == EINTR);
+    return r > 0 ? 0 : -1;
+}
+static FILE *file_open(const char *path, const char *mode) { return fopen(path, mode); }
+static int path_exists(const char *path) { struct stat st; return lstat(path, &st) == 0; }
+static int dir_make(const char *path) { return (mkdir(path, 0755) && errno != EEXIST) ? -1 : 0; }
+static int file_rename(const char *from, const char *to) { return rename(from, to); }
+static void file_remove(const char *path) { unlink(path); }
+static long long file_size_if_regular(FILE *f) {
+    struct stat st;
+    if (fstat(fileno(f), &st) || !S_ISREG(st.st_mode)) return -1;
+    return (long long)st.st_size;
+}
+static long proc_id(void) { return (long)getpid(); }
+#endif
 
 /* ---------- small helpers ---------- */
 
@@ -62,14 +194,15 @@ static int mkdirs(const char *dir) {
     size_t n = strlen(tmp);
     if (n == 0) return -1;
     for (char *p = tmp + 1; *p; p++) {
-        if (*p == '/') {
+        if (*p == '/' || *p == '\\') {
+            const char sep = *p;
             *p = 0;
-            if (mkdir(tmp, 0755) && errno != EEXIST) return -1;
-            *p = '/';
+            /* skip "C:" (a Windows drive) */
+            if (!(p - tmp == 2 && tmp[1] == ':') && dir_make(tmp)) return -1;
+            *p = sep;
         }
     }
-    if (mkdir(tmp, 0755) && errno != EEXIST) return -1;
-    return 0;
+    return dir_make(tmp);
 }
 
 static const char *base_name(const char *p) {
@@ -79,36 +212,29 @@ static const char *base_name(const char *p) {
 
 /* "dir/kick.wav" -> first of kick.wav, kick (2).wav, ... that doesn't exist */
 static void free_name(const char *dir, const char *name, char *out, size_t outlen) {
-    struct stat st;
     snprintf(out, outlen, "%s/%s", dir, name);
-    if (lstat(out, &st) != 0) return;
+    if (!path_exists(out)) return;
     const char *dot = strrchr(name, '.');
     int stem = dot ? (int)(dot - name) : (int)strlen(name);
     for (int i = 2; i < 10000; i++) {
         snprintf(out, outlen, "%s/%.*s (%d)%s", dir, stem, name, i, dot ? dot : "");
-        if (lstat(out, &st) != 0) return;
+        if (!path_exists(out)) return;
     }
 }
 
 /* ---------- tiny HTTP/1.0 client (no chunked encoding to handle) ---------- */
 
 typedef struct {
-    int fd;
+    mpl_sock fd;
     int timeout_ms;
     char buf[8192];
     size_t len, pos;
 } conn_t;
 
-static int wait_fd(int fd, short ev, int ms) {
-    struct pollfd p = { fd, ev, 0 };
-    int r;
-    do { r = poll(&p, 1, ms); } while (r < 0 && errno == EINTR);
-    return r > 0 ? 0 : -1;
-}
-
 static int conn_open(conn_t *c, const mpclink_ctx *ctx) {
-    struct timeval tv;   /* declared up front: C++ forbids a goto past an initialisation */
+    int r;   /* declared up front: C++ forbids a goto past an initialisation */
     memset(c, 0, sizeof *c);
+    sock_startup();
     c->timeout_ms = ctx->timeout_ms;
     struct sockaddr_in a;
     memset(&a, 0, sizeof a);
@@ -116,38 +242,34 @@ static int conn_open(conn_t *c, const mpclink_ctx *ctx) {
     a.sin_port = htons((unsigned short)ctx->port);
     if (inet_pton(AF_INET, ctx->host, &a.sin_addr) != 1) return MPCLINK_ERR_ARG;
     c->fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (c->fd < 0) return MPCLINK_ERR_NETWORK;
-    int fl = fcntl(c->fd, F_GETFL, 0);
-    fcntl(c->fd, F_SETFL, fl | O_NONBLOCK);
-    int r = connect(c->fd, (struct sockaddr *)&a, sizeof a);
-    if (r < 0 && errno != EINPROGRESS) goto fail;
+    if (c->fd == MPL_BAD_SOCK) return MPCLINK_ERR_NETWORK;
+    sock_nonblock(c->fd, 1);
+    r = connect(c->fd, (struct sockaddr *)&a, sizeof a);
+    if (r < 0 && !sock_pending()) goto fail;
     if (r < 0) {
         int err = 0; socklen_t el = sizeof err;
-        if (wait_fd(c->fd, POLLOUT, c->timeout_ms) ||
-            getsockopt(c->fd, SOL_SOCKET, SO_ERROR, &err, &el) || err)
+        if (sock_wait(c->fd, POLLOUT, c->timeout_ms) ||
+            getsockopt(c->fd, SOL_SOCKET, SO_ERROR, (char *)&err, &el) || err)
             goto fail;
     }
-    fcntl(c->fd, F_SETFL, fl);
-    tv.tv_sec = c->timeout_ms / 1000;
-    tv.tv_usec = (c->timeout_ms % 1000) * 1000;
-    setsockopt(c->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    setsockopt(c->fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    sock_nonblock(c->fd, 0);
+    sock_timeouts(c->fd, c->timeout_ms);
     return MPCLINK_OK;
 fail:
-    close(c->fd);
-    c->fd = -1;
+    sock_close(c->fd);
+    c->fd = MPL_BAD_SOCK;
     return MPCLINK_ERR_NETWORK;
 }
 
 static void conn_close(conn_t *c) {
-    if (c->fd >= 0) close(c->fd);
-    c->fd = -1;
+    if (c->fd != MPL_BAD_SOCK) sock_close(c->fd);
+    c->fd = MPL_BAD_SOCK;
 }
 
 static int send_all(conn_t *c, const void *data, size_t n) {
     const char *p = (const char *)data;
     while (n) {
-        ssize_t w = send(c->fd, p, n, MSG_NOSIGNAL);
+        ssize_t w = send(c->fd, p, (int)(n > 1048576 ? 1048576 : n), MPL_SEND_FLAGS);
         if (w < 0 && errno == EINTR) continue;
         if (w <= 0) return -1;
         p += w; n -= (size_t)w;
@@ -164,7 +286,7 @@ static ssize_t conn_read(conn_t *c, void *out, size_t n) {
         return (ssize_t)k;
     }
     ssize_t r;
-    do { r = recv(c->fd, out, n, 0); } while (r < 0 && errno == EINTR);
+    do { r = recv(c->fd, (char *)out, (int)n, 0); } while (r < 0 && errno == EINTR);
     return r;
 }
 
@@ -203,7 +325,7 @@ static int http_request(conn_t *c, const mpclink_ctx *ctx, const char *method, c
     while (!end) {
         if (c->len >= sizeof c->buf - 1) goto netfail;
         ssize_t got;
-        do { got = recv(c->fd, c->buf + c->len, sizeof c->buf - 1 - c->len, 0); } while (got < 0 && errno == EINTR);
+        do { got = recv(c->fd, c->buf + c->len, (int)(sizeof c->buf - 1 - c->len), 0); } while (got < 0 && errno == EINTR);
         if (got <= 0) goto netfail;
         c->len += (size_t)got;
         c->buf[c->len] = 0;
@@ -273,10 +395,11 @@ void mpclink_set_hub(mpclink_ctx *ctx, const char *host, int port) {
 }
 
 int mpclink_discover(mpclink_ctx *ctx, int wait_ms) {
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd < 0) return MPCLINK_ERR_NETWORK;
+    sock_startup();
+    mpl_sock fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd == MPL_BAD_SOCK) return MPCLINK_ERR_NETWORK;
     int yes = 1;
-    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, sizeof yes);
+    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, (const char *)&yes, sizeof yes);
     struct sockaddr_in to;
     memset(&to, 0, sizeof to);
     to.sin_family = AF_INET;
@@ -288,13 +411,13 @@ int mpclink_discover(mpclink_ctx *ctx, int wait_ms) {
     for (int attempt = 0; attempt < 3 && rc != MPCLINK_OK; attempt++) {
         for (size_t t = 0; t < 2; t++) {
             inet_pton(AF_INET, targets[t], &to.sin_addr);
-            sendto(fd, msg, strlen(msg), 0, (struct sockaddr *)&to, sizeof to);
+            sendto(fd, msg, (int)strlen(msg), 0, (struct sockaddr *)&to, sizeof to);
         }
         int slice = wait_ms / 3 > 0 ? wait_ms / 3 : 300;
-        if (wait_fd(fd, POLLIN, slice)) continue;
+        if (sock_wait(fd, POLLIN, slice)) continue;
         char buf[256];
         struct sockaddr_in from; socklen_t fl = sizeof from;
-        ssize_t n = recvfrom(fd, buf, sizeof buf - 1, 0, (struct sockaddr *)&from, &fl);
+        ssize_t n = recvfrom(fd, buf, (int)(sizeof buf - 1), 0, (struct sockaddr *)&from, &fl);
         if (n <= 0) continue;
         buf[n] = 0;
         int port = 0, off = 0;
@@ -305,7 +428,7 @@ int mpclink_discover(mpclink_ctx *ctx, int wait_ms) {
             rc = MPCLINK_OK;
         }
     }
-    close(fd);
+    sock_close(fd);
     return rc;
 }
 
@@ -373,16 +496,16 @@ int mpclink_upload(mpclink_ctx *ctx, const char *local_file, const char *remote_
 
 int mpclink_upload_to(mpclink_ctx *ctx, const char *local_file, const char *remote_path, const char *dest) {
     if (dest && strcmp(dest, "gpp") != 0 && strcmp(dest, "gpp-stems") != 0) return MPCLINK_ERR_ARG;
-    FILE *f = fopen(local_file, "rb");
+    FILE *f = file_open(local_file, "rb");
     if (!f) return MPCLINK_ERR_IO;
-    struct stat st;
-    if (fstat(fileno(f), &st) || !S_ISREG(st.st_mode)) { fclose(f); return MPCLINK_ERR_IO; }
+    long long size = file_size_if_regular(f);
+    if (size < 0) { fclose(f); return MPCLINK_ERR_IO; }
     char enc[1536], target[1700];
     url_encode(remote_path ? remote_path : base_name(local_file), enc, sizeof enc);
     snprintf(target, sizeof target, "/api/upload?path=%s%s%s", enc, dest ? "&dest=" : "", dest ? dest : "");
     conn_t c;
     int status; long long clen;
-    int r = http_request(&c, ctx, "PUT", target, f, (long long)st.st_size, &status, &clen);
+    int r = http_request(&c, ctx, "PUT", target, f, size, &status, &clen);
     fclose(f);
     if (r) return r;
     conn_close(&c);
@@ -408,8 +531,8 @@ int mpclink_download(mpclink_ctx *ctx, const char *path, const char *dest_dir,
     /* write to a hidden temp file, rename when complete */
     char part[1100];
     /* pid + context address: unique even with two plugin instances in one MPC process */
-    snprintf(part, sizeof part, "%s/.mpclink-%ld-%lx.part", dest_dir, (long)getpid(), (unsigned long)(size_t)ctx);
-    FILE *out = fopen(part, "wb");
+    snprintf(part, sizeof part, "%s/.mpclink-%ld-%lx.part", dest_dir, proc_id(), (unsigned long)(size_t)ctx);
+    FILE *out = file_open(part, "wb");
     if (!out) { conn_close(&c); return MPCLINK_ERR_IO; }
     char chunk[16384];
     long long got = 0;
@@ -422,13 +545,13 @@ int mpclink_download(mpclink_ctx *ctx, const char *path, const char *dest_dir,
     conn_close(&c);
     int bad = (n < 0) || (clen >= 0 && got != clen);
     if (fclose(out) || bad) {
-        unlink(part);
+        file_remove(part);
         return n == -3 ? MPCLINK_ERR_CANCELLED : n == -2 ? MPCLINK_ERR_IO : MPCLINK_ERR_NETWORK;
     }
 
     char final_path[1100];
     free_name(dest_dir, name, final_path, sizeof final_path);
-    if (rename(part, final_path)) { unlink(part); return MPCLINK_ERR_IO; }
+    if (file_rename(part, final_path)) { file_remove(part); return MPCLINK_ERR_IO; }
     if (saved_to) copy_str(saved_to, saved_to_len, final_path);
     return MPCLINK_OK;
 }
@@ -474,19 +597,49 @@ int mpclink_preview_file(mpclink_ctx *ctx, const char *local_file, unsigned char
     *out = NULL;
     *out_len = 0;
     if (!local_file || !*local_file) return MPCLINK_ERR_ARG;
-    FILE *f = fopen(local_file, "rb");
+    FILE *f = file_open(local_file, "rb");
     if (!f) return MPCLINK_ERR_IO;
-    struct stat st;
-    if (fstat(fileno(f), &st) || !S_ISREG(st.st_mode)) { fclose(f); return MPCLINK_ERR_IO; }
+    long long size = file_size_if_regular(f);
+    if (size < 0) { fclose(f); return MPCLINK_ERR_IO; }
     char enc[1536], target[1700];
     url_encode(base_name(local_file), enc, sizeof enc);
     snprintf(target, sizeof target, "/api/preview-file?name=%s", enc);
     conn_t c;
     int status; long long clen;
-    int r = http_request(&c, ctx, "PUT", target, f, (long long)st.st_size, &status, &clen);
+    int r = http_request(&c, ctx, "PUT", target, f, size, &status, &clen);
     fclose(f);
     if (r) return r;
     return read_preview(&c, ctx, status, clen, out, out_len, max_bytes);
+}
+
+int mpclink_hub_folder(mpclink_ctx *ctx, char *buf, size_t buf_len) {
+    char *body = NULL;
+    if (buf_len) buf[0] = 0;
+    int r = http_get_small(ctx, "/api/hello", &body);
+    if (r) return r;
+    const char *p = strstr(body, "\"root\":\"");
+    size_t o = 0;
+    if (p) {
+        /* a JSON string: undo \\ \" \/ and \u00XX (the hub writes < > & that way) */
+        for (p += 8; *p && *p != '"' && o + 1 < buf_len; p++) {
+            char c = *p;
+            if (c == '\\' && p[1]) {
+                p++;
+                if (*p == 'u' && p[1] && p[2] && p[3] && p[4]) {
+                    char hex[5] = { p[1], p[2], p[3], p[4], 0 };
+                    long v = strtol(hex, NULL, 16);
+                    p += 4;
+                    if (v > 0 && v < 0x80) buf[o++] = (char)v;
+                    continue;
+                }
+                c = *p;
+            }
+            buf[o++] = c;
+        }
+        if (buf_len) buf[o < buf_len ? o : buf_len - 1] = 0;
+    }
+    free(body);
+    return MPCLINK_OK;
 }
 
 int mpclink_take_cue(mpclink_ctx *ctx, char *buf, size_t buf_len) {
@@ -526,6 +679,9 @@ int mpclink_poll_inbox(mpclink_ctx *ctx, const char *dest_dir) {
 const char *mpclink_user_drive(void) {
     const char *env = getenv("MPCLINK_USER_DRIVE");
     if (env && *env) return env;
+#ifdef _WIN32
+    return NULL;   /* the desktop plugin picks its own folders */
+#else
     static const char *candidates[] = { "/nvme", "/storage", "/sdcard" };
     struct stat root, st;
     if (stat("/", &root) != 0) return NULL;
@@ -535,6 +691,7 @@ const char *mpclink_user_drive(void) {
             return candidates[i];
     }
     return NULL;
+#endif
 }
 
 const char *mpclink_default_dest(void) {

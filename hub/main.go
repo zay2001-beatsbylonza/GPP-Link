@@ -31,13 +31,16 @@ import (
 )
 
 const (
-	version       = "1.2.1"
+	version       = "1.3.0"
 	defaultPort   = 47800
 	discoveryPort = 47801
 	discoverMsg   = "MPCLINK-DISCOVER 1"
 	maxUpload     = 4 << 30 // 4 GB
 	inboxDirName  = "From MPC"
 	gppDirName    = "Get Producers Paid" // beats waiting to go to the Get Producers Paid app as drafts
+	// GPP Link for MPC 3 controller mode keeps its "MPC drive" (From Computer, To Computer)
+	// in this folder. Like an MPC's own drive it isn't listed as Computer Files or stems.
+	controllerDirName = "MPC Controller"
 )
 
 // build tells test builds apart; GitHub sets it to the commit (-ldflags "-X main.build=...").
@@ -207,7 +210,21 @@ func (h *hub) index(w http.ResponseWriter, r *http.Request) {
 
 func (h *hub) hello(w http.ResponseWriter, r *http.Request) {
 	h.touch(r)
-	writeJSON(w, map[string]any{"app": "mpc-link", "version": version, "build": build, "name": h.name, "folder": filepath.Base(h.root)})
+	out := map[string]any{"app": "mpc-link", "version": version, "build": build, "name": h.name, "folder": filepath.Base(h.root)}
+	// the Beats folder's full path, only for this computer (the controller-mode plugin keeps its folders in it)
+	if fromThisComputer(r) {
+		out["root"] = h.root
+	}
+	writeJSON(w, out)
+}
+
+func fromThisComputer(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // list returns every allowed file under the Beats folder (or under ?dir=).
@@ -233,6 +250,9 @@ func (h *hub) list(w http.ResponseWriter, r *http.Request) {
 				return filepath.SkipDir
 			}
 			return nil
+		}
+		if d.IsDir() && p != start && p == filepath.Join(h.root, controllerDirName) {
+			return filepath.SkipDir
 		}
 		if d.IsDir() || d.Type()&fs.ModeSymlink != 0 || !allowedExt[strings.ToLower(filepath.Ext(p))] {
 			return nil
