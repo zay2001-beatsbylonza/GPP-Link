@@ -5,6 +5,11 @@ on:
     branches: ['**']
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Attach the files to this existing release (for example v1.3.0); leave empty for a plain build'
+        required: false
+        default: ''
   release:
     types: [published]
 
@@ -82,7 +87,9 @@ jobs:
   # The hub on a real Mac: unit tests, including saving the Get Producers Paid token in the Keychain.
   mac-smoke:
     needs: test
-    runs-on: macos-latest
+    # Intel Mac servers: GitHub's Apple Silicon ones (macos-latest) were so busy that this
+    # check never got one, which held back the 1.2.1 and 1.3.0 release files.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -349,8 +356,10 @@ jobs:
           PYTHON=python sh tests/controller_test.sh "$HUB" ./controller_test.exe
 
   # Publish a release on GitHub with a tag like v1.0.0 (matching plugin.json) and this attaches the files to it.
+  # If a release ever ends up without its files, run this workflow by hand on main with
+  # release_tag set to that release's tag (Actions > build > Run workflow).
   release:
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
     needs: [mac-hub, mac-smoke, windows-hub, windows-smoke, plugin, desktop-plugin-mac, desktop-plugin-windows-test]
     runs-on: ubuntu-24.04
     permissions:
@@ -362,6 +371,9 @@ jobs:
       - name: Attach the files to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
+          # the files must be the version the release is for
+          VERSION=$(ls art/GPP-Link-Release/ | sed -n 's/^GPP-Link-\(.*\)-mpc-armv7\.zip$/\1/p')
+          [ "v$VERSION" = "$TAG" ] || { echo "::error::these files are version $VERSION, not $TAG"; exit 1; }
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber art/GPP-Link-Release/*.zip art/GPP-Link-Mac/*.zip art/GPP-Link-Windows/*.zip art/GPP-Link-Desktop-Plugin-Mac/*.zip art/GPP-Link-Desktop-Plugin-Windows/*.zip
